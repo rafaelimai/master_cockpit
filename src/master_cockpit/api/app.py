@@ -1,6 +1,7 @@
 import os
 from uuid import uuid4
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -9,6 +10,7 @@ from master_cockpit.config import Settings, default_settings
 from master_cockpit.storage.database import connect, migrate
 from master_cockpit.storage.repository import create_job, create_lease, get_job, heartbeat_lease
 from master_cockpit.storage.repository import cancel_job
+from master_cockpit.storage.repository import create_operation, get_operation
 from master_cockpit.providers import ProviderRegistry
 from master_cockpit.services.health import check_endpoint
 from master_cockpit.telemetry.hardware import hardware_snapshot
@@ -31,6 +33,13 @@ class LeaseRequest(BaseModel):
     ttl_seconds: int = Field(default=60, ge=5, le=3600)
 
 
+class ModelActivation(BaseModel):
+    model_id: str = Field(min_length=1, max_length=200)
+    revision: str = Field(default="local", min_length=1, max_length=100)
+    reason: str = Field(default="client-request", max_length=200)
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
 def create_app(settings: Settings | None = None, token: str | None = None) -> FastAPI:
     config = settings or default_settings()
     expected_token = token if token is not None else os.getenv("COCKPIT_API_TOKEN")
@@ -39,14 +48,39 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
     app = FastAPI(title="Master Cockpit API", version="0.1.0")
     providers = ProviderRegistry()
 
+    def error_payload(request: Request, code: str, message: str,
+                     *, retryable: bool = False, details=None) -> dict:
+        error = {"code": code, "message": message, "retryable": retryable,
+                 "request_id": request.state.request_id}
+        if details is not None:
+            error["details"] = details
+        return {"error": error}
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException):
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = detail.get("code", "http_error")
+        message = detail.get("message", str(exc.detail))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_payload(request, code, message,
+                                  retryable=exc.status_code in (408, 429, 502, 503, 504),
+                                  details=detail.get("details")),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=422,
+            content=error_payload(request, "invalid_request", "Payload inválido.",
+                                  details=exc.errors()),
+        )
+
     @app.middleware("http")
     async def request_context(request: Request, call_next):
         request_id = request.headers.get("X-Request-ID") or f"req_{uuid4().hex}"
         request.state.request_id = request_id
-        try:
-            response = await call_next(request)
-        except HTTPException as error:
-            response = JSONResponse(status_code=error.status_code, content={"error": error.detail})
+        response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
         return response
 
@@ -61,8 +95,8 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
         return {"status": "ok", "service": "master-cockpit", "api_version": "1", "ready": True, "request_id": request.state.request_id}
 
     @app.get("/v1/hardware", dependencies=[Depends(require_token)])
-    def hardware() -> dict:
-        return hardware_snapshot()
+    def hardware(request: Request) -> dict:
+        return {**hardware_snapshot(), "request_id": request.state.request_id}
 
     @app.get("/v1/services", dependencies=[Depends(require_token)])
     def services() -> list[dict]:
@@ -84,6 +118,30 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
     @app.get("/v1/models", dependencies=[Depends(require_token)])
     def openai_models(request: Request) -> dict:
         return {"object": "list", "data": [{"id": model.id, "object": "model", "owned_by": "master-cockpit", "created": 0} for model in config.models], "request_id": request.state.request_id}
+
+    @app.post("/v1/model-activations", status_code=202, dependencies=[Depends(require_token)])
+    def activate_model(payload: ModelActivation, request: Request) -> dict:
+        model = next((item for item in config.models if item.id == payload.model_id), None)
+        if model is None:
+            raise HTTPException(status_code=404, detail={"code": "MODEL_NOT_FOUND", "message": "Modelo não encontrado"})
+        if model.revision != payload.revision:
+            raise HTTPException(status_code=409, detail={"code": "MODEL_REVISION_MISMATCH", "message": "Revisão do modelo não corresponde"})
+        with connect(config.database_path) as connection:
+            existing = connection.execute("SELECT * FROM operations WHERE idempotency_key = ?", (payload.idempotency_key,)).fetchone()
+            if existing:
+                operation = dict(existing)
+            else:
+                operation = create_operation(connection, f"op_{uuid4().hex}", payload.model_id, payload.revision, payload.idempotency_key, request.state.request_id)
+        return {"operation_id": operation["id"], "status": "accepted", "model_id": payload.model_id, "requested_revision": payload.revision, "request_id": request.state.request_id}
+
+    @app.get("/v1/operations/{operation_id}", dependencies=[Depends(require_token)])
+    def read_operation(operation_id: str, request: Request) -> dict:
+        with connect(config.database_path) as connection:
+            operation = get_operation(connection, operation_id)
+        if operation is None:
+            raise HTTPException(status_code=404, detail={"code": "OPERATION_NOT_FOUND", "message": "Operação não encontrada"})
+        operation["request_id"] = request.state.request_id
+        return operation
 
     @app.post("/v1/jobs", status_code=202, dependencies=[Depends(require_token)])
     def submit_job(payload: JobSubmission) -> dict:
