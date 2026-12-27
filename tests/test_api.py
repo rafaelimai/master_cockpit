@@ -8,7 +8,11 @@ def test_health_is_ready():
     client = TestClient(create_app(Settings(services=[])))
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "ready": True}
+    assert response.json()["status"] == "ok"
+    assert response.json()["service"] == "master-cockpit"
+    assert response.json()["api_version"] == "1"
+    assert response.json()["ready"] is True
+    assert response.json()["request_id"]
 
 
 def test_services_expose_unavailable_endpoint_without_failing_api():
