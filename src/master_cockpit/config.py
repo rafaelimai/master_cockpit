@@ -14,11 +14,22 @@ class ServiceConfig(BaseModel):
     managed: bool = False
 
 
+class ModelConfig(BaseModel):
+    id: str
+    revision: str = "local"
+    alias: str | None = None
+    provider: str
+    context_window: int = 32768
+    capabilities: dict[str, bool] = Field(default_factory=dict)
+    availability: str = "registered"
+
+
 class Settings(BaseModel):
     database_path: Path = Path("data/master_cockpit.db")
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8765, ge=1, le=65535)
     services: list[ServiceConfig] = Field(default_factory=list)
+    models: list[ModelConfig] = Field(default_factory=list)
 
 
 def default_settings() -> Settings:

@@ -1,6 +1,7 @@
 import os
 from uuid import uuid4
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
@@ -38,6 +39,17 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
     app = FastAPI(title="Master Cockpit API", version="0.1.0")
     providers = ProviderRegistry()
 
+    @app.middleware("http")
+    async def request_context(request: Request, call_next):
+        request_id = request.headers.get("X-Request-ID") or f"req_{uuid4().hex}"
+        request.state.request_id = request_id
+        try:
+            response = await call_next(request)
+        except HTTPException as error:
+            response = JSONResponse(status_code=error.status_code, content={"error": error.detail})
+        response.headers["X-Request-ID"] = request_id
+        return response
+
     def require_token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
         if expected_token is None:
             return
@@ -45,8 +57,8 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
             raise HTTPException(status_code=401, detail={"code": "invalid_token", "message": "Token inválido"})
 
     @app.get("/health")
-    def health() -> dict:
-        return {"status": "ok", "ready": True}
+    def health(request: Request) -> dict:
+        return {"status": "ok", "service": "master-cockpit", "api_version": "1", "ready": True, "request_id": request.state.request_id}
 
     @app.get("/v1/hardware", dependencies=[Depends(require_token)])
     def hardware() -> dict:
@@ -64,6 +76,14 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
             }
             for service in config.services
         ]
+
+    @app.get("/v1/model-registry", dependencies=[Depends(require_token)])
+    def model_registry(request: Request) -> dict:
+        return {"data": [{**model.model_dump(), "activation_state": "inactive", "effective": False} for model in config.models], "request_id": request.state.request_id}
+
+    @app.get("/v1/models", dependencies=[Depends(require_token)])
+    def openai_models(request: Request) -> dict:
+        return {"object": "list", "data": [{"id": model.id, "object": "model", "owned_by": "master-cockpit", "created": 0} for model in config.models], "request_id": request.state.request_id}
 
     @app.post("/v1/jobs", status_code=202, dependencies=[Depends(require_token)])
     def submit_job(payload: JobSubmission) -> dict:
