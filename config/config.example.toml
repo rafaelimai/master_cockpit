@@ -8,6 +8,19 @@ display_name = "llama.cpp"
 endpoint = "http://127.0.0.1:8080"
 managed = false
 
+[[models]]
+id = "example-model"
+revision = "local"
+alias = "example"
+provider = "llama_cpp"
+context_window = 32768
+availability = "registered"
+
+[models.capabilities]
+tools = true
+vision = false
+reasoning = false
+
 [[services]]
 id = "comfyui"
 display_name = "ComfyUI"

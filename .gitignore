@@ -16,6 +16,7 @@ env/
 # Runtime data and logs
 *.log
 .cockpit.pid
+.cockpit-dashboard.pid
 data/
 
 # Local configuration and secrets

@@ -21,6 +21,12 @@ def ensure_runtime_schema(connection: sqlite3.Connection) -> None:
         expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, fencing_token INTEGER NOT NULL,
         UNIQUE(owner_id, resource)
     );
+    CREATE TABLE IF NOT EXISTS operations (
+        id TEXT PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE, model_id TEXT, requested_revision TEXT,
+        error TEXT, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+        request_id TEXT NOT NULL
+    );
     """)
 
 
@@ -62,5 +68,24 @@ def heartbeat_lease(connection, lease_id: str, ttl_seconds: int) -> dict | None:
     connection.execute("UPDATE leases SET heartbeat_at = ?, expires_at = ?, fencing_token = fencing_token + 1 WHERE id = ?", (now.isoformat(), expires.isoformat(), lease_id))
     connection.commit()
     row = connection.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def cancel_job(connection, job_id: str) -> dict | None:
+    now = utc_now()
+    connection.execute("UPDATE jobs SET status = 'CANCEL_REQUESTED', updated_at = ? WHERE id = ? AND status IN ('QUEUED', 'WAITING_RESOURCES', 'STARTING', 'RUNNING')", (now, job_id))
+    connection.commit()
+    return get_job(connection, job_id)
+
+
+def create_operation(connection, operation_id: str, model_id: str, revision: str, key: str, request_id: str) -> dict:
+    now = utc_now()
+    connection.execute("INSERT INTO operations VALUES (?, 'model_activation', 'queued', ?, ?, ?, NULL, ?, NULL, NULL, ?)", (operation_id, key, model_id, revision, now, request_id))
+    connection.commit()
+    return get_operation(connection, operation_id)
+
+
+def get_operation(connection, operation_id: str) -> dict | None:
+    row = connection.execute("SELECT * FROM operations WHERE id = ?", (operation_id,)).fetchone()
     return dict(row) if row else None
 
