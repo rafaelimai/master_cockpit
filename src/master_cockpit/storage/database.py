@@ -31,4 +31,6 @@ def migrate(path: Path) -> None:
         if current is None:
             connection.executescript(SCHEMA)
             connection.execute("INSERT INTO schema_migrations(version) VALUES (1)")
+        from master_cockpit.storage.repository import ensure_runtime_schema
+        ensure_runtime_schema(connection)
 
