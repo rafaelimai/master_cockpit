@@ -1,4 +1,5 @@
 from pathlib import Path
+import tomllib
 
 from pydantic import BaseModel, Field
 
@@ -14,7 +15,7 @@ class Settings(BaseModel):
     database_path: Path = Path("data/master_cockpit.db")
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8765, ge=1, le=65535)
-    services: list[ServiceConfig] = []
+    services: list[ServiceConfig] = Field(default_factory=list)
 
 
 def default_settings() -> Settings:
@@ -25,4 +26,13 @@ def default_settings() -> Settings:
             ServiceConfig(id="dreamverse", display_name="DreamVerse", endpoint="http://127.0.0.1:8092"),
         ]
     )
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    if path is None:
+        path = Path("config/config.toml")
+    if not path.exists():
+        return default_settings()
+    with path.open("rb") as handle:
+        return Settings.model_validate(tomllib.load(handle))
 
