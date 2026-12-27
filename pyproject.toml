@@ -1,0 +1,22 @@
+[project]
+name = "master-cockpit"
+version = "0.1.0"
+description = "Local control plane for homelab AI workloads"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "pydantic>=2.8,<3",
+  "uvicorn[standard]>=0.30,<1",
+  "psutil>=6,<7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9", "httpx>=0.27,<1"]
+
+[project.scripts]
+master-cockpit = "master_cockpit.api.app:run"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
