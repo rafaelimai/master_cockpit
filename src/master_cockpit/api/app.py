@@ -1,23 +1,55 @@
-from fastapi import FastAPI
+import os
+from uuid import uuid4
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
 
 from master_cockpit.config import Settings, default_settings
+from master_cockpit.storage.database import connect, migrate
+from master_cockpit.storage.repository import create_job, create_lease, get_job, heartbeat_lease
 from master_cockpit.services.health import check_endpoint
 from master_cockpit.telemetry.hardware import hardware_snapshot
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+bearer = HTTPBearer(auto_error=False)
+
+
+class JobSubmission(BaseModel):
+    job_type: str = Field(min_length=1, max_length=80)
+    provider: str = Field(min_length=1, max_length=80)
+    parameters: dict = Field(default_factory=dict)
+    priority: str = "normal"
+    idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class LeaseRequest(BaseModel):
+    owner_id: str = Field(min_length=1, max_length=200)
+    resource: str = Field(min_length=1, max_length=200)
+    ttl_seconds: int = Field(default=60, ge=5, le=3600)
+
+
+def create_app(settings: Settings | None = None, token: str | None = None) -> FastAPI:
     config = settings or default_settings()
+    expected_token = token if token is not None else os.getenv("COCKPIT_API_TOKEN")
+    if config.database_path:
+        migrate(config.database_path)
     app = FastAPI(title="Master Cockpit API", version="0.1.0")
+
+    def require_token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
+        if expected_token is None:
+            return
+        if credentials is None or credentials.scheme.lower() != "bearer" or credentials.credentials != expected_token:
+            raise HTTPException(status_code=401, detail={"code": "invalid_token", "message": "Token inválido"})
 
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok", "ready": True}
 
-    @app.get("/v1/hardware")
+    @app.get("/v1/hardware", dependencies=[Depends(require_token)])
     def hardware() -> dict:
         return hardware_snapshot()
 
-    @app.get("/v1/services")
+    @app.get("/v1/services", dependencies=[Depends(require_token)])
     def services() -> list[dict]:
         return [
             {
@@ -29,6 +61,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             for service in config.services
         ]
+
+    @app.post("/v1/jobs", status_code=202, dependencies=[Depends(require_token)])
+    def submit_job(payload: JobSubmission) -> dict:
+        with connect(config.database_path) as connection:
+            existing = connection.execute("SELECT id FROM jobs WHERE idempotency_key = ?", (payload.idempotency_key,)).fetchone()
+            if existing:
+                return {"job_id": existing["id"], "status": "QUEUED", "deduplicated": True}
+            job_id = str(uuid4())
+            job = create_job(connection, job_id, payload.model_dump())
+            return {"job_id": job["id"], "status": job["status"], "created_at": job["created_at"]}
+
+    @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_token)])
+    def read_job(job_id: str) -> dict:
+        with connect(config.database_path) as connection:
+            job = get_job(connection, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job não encontrado"})
+        return job
+
+    @app.post("/v1/leases", status_code=201, dependencies=[Depends(require_token)])
+    def acquire_lease(payload: LeaseRequest) -> dict:
+        with connect(config.database_path) as connection:
+            try:
+                return create_lease(connection, payload.owner_id, payload.resource, payload.ttl_seconds)
+            except ValueError:
+                raise HTTPException(status_code=409, detail={"code": "lease_conflict", "message": "Recurso já possui lease"})
+
+    @app.post("/v1/leases/{lease_id}/heartbeat", dependencies=[Depends(require_token)])
+    def renew_lease(lease_id: str, payload: LeaseRequest) -> dict:
+        with connect(config.database_path) as connection:
+            lease = heartbeat_lease(connection, lease_id, payload.ttl_seconds)
+        if lease is None:
+            raise HTTPException(status_code=404, detail={"code": "lease_not_found", "message": "Lease não encontrada"})
+        return lease
+
+    @app.delete("/v1/leases/{lease_id}", status_code=204, dependencies=[Depends(require_token)])
+    def release_lease(lease_id: str) -> None:
+        with connect(config.database_path) as connection:
+            connection.execute("DELETE FROM leases WHERE id = ?", (lease_id,))
+            connection.commit()
 
     return app
 

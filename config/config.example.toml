@@ -1,0 +1,22 @@
+database_path = "data/master_cockpit.db"
+api_host = "127.0.0.1"
+api_port = 8765
+
+[[services]]
+id = "llama-cpp"
+display_name = "llama.cpp"
+endpoint = "http://127.0.0.1:8080"
+managed = false
+
+[[services]]
+id = "comfyui"
+display_name = "ComfyUI"
+endpoint = "http://127.0.0.1:8188"
+managed = false
+
+[[services]]
+id = "dreamverse"
+display_name = "DreamVerse"
+endpoint = "http://127.0.0.1:8092"
+managed = false
+

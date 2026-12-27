@@ -17,3 +17,10 @@ def test_services_expose_unavailable_endpoint_without_failing_api():
     assert response.status_code == 200
     assert response.json()[0]["readiness"]["status"] == "unavailable"
 
+
+def test_token_is_required_when_configured():
+    client = TestClient(create_app(Settings(services=[]), token="secret"))
+    assert client.get("/v1/hardware").status_code == 401
+    response = client.get("/v1/hardware", headers={"Authorization": "Bearer secret"})
+    assert response.status_code == 200
+
