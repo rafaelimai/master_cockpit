@@ -1,6 +1,7 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 
 def utc_now() -> str:
@@ -41,4 +42,25 @@ def get_job(connection, job_id: str) -> dict | None:
     result = dict(row)
     result["parameters"] = json.loads(result["parameters"])
     return result
+
+
+def create_lease(connection, owner_id: str, resource: str, ttl_seconds: int) -> dict:
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=ttl_seconds)
+    if connection.execute("SELECT id FROM leases WHERE resource = ?", (resource,)).fetchone():
+        raise ValueError("lease_conflict")
+    lease = {"id": str(uuid4()), "owner_id": owner_id, "resource": resource,
+             "expires_at": expires.isoformat(), "heartbeat_at": now.isoformat(), "fencing_token": 1}
+    connection.execute("INSERT INTO leases VALUES (?, ?, ?, ?, ?, ?)", tuple(lease.values()))
+    connection.commit()
+    return lease
+
+
+def heartbeat_lease(connection, lease_id: str, ttl_seconds: int) -> dict | None:
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=ttl_seconds)
+    connection.execute("UPDATE leases SET heartbeat_at = ?, expires_at = ?, fencing_token = fencing_token + 1 WHERE id = ?", (now.isoformat(), expires.isoformat(), lease_id))
+    connection.commit()
+    row = connection.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
+    return dict(row) if row else None
 

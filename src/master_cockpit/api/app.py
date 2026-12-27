@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from master_cockpit.config import Settings, default_settings
 from master_cockpit.storage.database import connect, migrate
-from master_cockpit.storage.repository import create_job, get_job
+from master_cockpit.storage.repository import create_job, create_lease, get_job, heartbeat_lease
 from master_cockpit.services.health import check_endpoint
 from master_cockpit.telemetry.hardware import hardware_snapshot
 
@@ -20,6 +20,12 @@ class JobSubmission(BaseModel):
     parameters: dict = Field(default_factory=dict)
     priority: str = "normal"
     idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class LeaseRequest(BaseModel):
+    owner_id: str = Field(min_length=1, max_length=200)
+    resource: str = Field(min_length=1, max_length=200)
+    ttl_seconds: int = Field(default=60, ge=5, le=3600)
 
 
 def create_app(settings: Settings | None = None, token: str | None = None) -> FastAPI:
@@ -73,6 +79,28 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
         if job is None:
             raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job não encontrado"})
         return job
+
+    @app.post("/v1/leases", status_code=201, dependencies=[Depends(require_token)])
+    def acquire_lease(payload: LeaseRequest) -> dict:
+        with connect(config.database_path) as connection:
+            try:
+                return create_lease(connection, payload.owner_id, payload.resource, payload.ttl_seconds)
+            except ValueError:
+                raise HTTPException(status_code=409, detail={"code": "lease_conflict", "message": "Recurso já possui lease"})
+
+    @app.post("/v1/leases/{lease_id}/heartbeat", dependencies=[Depends(require_token)])
+    def renew_lease(lease_id: str, payload: LeaseRequest) -> dict:
+        with connect(config.database_path) as connection:
+            lease = heartbeat_lease(connection, lease_id, payload.ttl_seconds)
+        if lease is None:
+            raise HTTPException(status_code=404, detail={"code": "lease_not_found", "message": "Lease não encontrada"})
+        return lease
+
+    @app.delete("/v1/leases/{lease_id}", status_code=204, dependencies=[Depends(require_token)])
+    def release_lease(lease_id: str) -> None:
+        with connect(config.database_path) as connection:
+            connection.execute("DELETE FROM leases WHERE id = ?", (lease_id,))
+            connection.commit()
 
     return app
 
