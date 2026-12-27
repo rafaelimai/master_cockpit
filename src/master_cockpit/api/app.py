@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 from master_cockpit.config import Settings, default_settings
 from master_cockpit.storage.database import connect, migrate
 from master_cockpit.storage.repository import create_job, create_lease, get_job, heartbeat_lease
+from master_cockpit.storage.repository import cancel_job
+from master_cockpit.providers import ProviderRegistry
 from master_cockpit.services.health import check_endpoint
 from master_cockpit.telemetry.hardware import hardware_snapshot
 
@@ -34,6 +36,7 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
     if config.database_path:
         migrate(config.database_path)
     app = FastAPI(title="Master Cockpit API", version="0.1.0")
+    providers = ProviderRegistry()
 
     def require_token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
         if expected_token is None:
@@ -72,6 +75,17 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
             job = create_job(connection, job_id, payload.model_dump())
             return {"job_id": job["id"], "status": job["status"], "created_at": job["created_at"]}
 
+    @app.get("/v1/inference/providers", dependencies=[Depends(require_token)])
+    def provider_capabilities() -> list[dict]:
+        return providers.capabilities()
+
+    @app.post("/v1/inference/jobs", status_code=202, dependencies=[Depends(require_token)])
+    def submit_inference(payload: JobSubmission) -> dict:
+        provider = providers.get(payload.provider)
+        if provider is None:
+            raise HTTPException(status_code=404, detail={"code": "provider_not_found", "message": "Provider não encontrado"})
+        return submit_job(payload)
+
     @app.get("/v1/jobs/{job_id}", dependencies=[Depends(require_token)])
     def read_job(job_id: str) -> dict:
         with connect(config.database_path) as connection:
@@ -79,6 +93,18 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
         if job is None:
             raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job não encontrado"})
         return job
+
+    @app.get("/v1/inference/jobs/{job_id}", dependencies=[Depends(require_token)])
+    def read_inference(job_id: str) -> dict:
+        return read_job(job_id)
+
+    @app.post("/v1/inference/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+    def cancel_inference(job_id: str) -> dict:
+        with connect(config.database_path) as connection:
+            job = cancel_job(connection, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job não encontrado"})
+        return {"job_id": job_id, "status": job["status"]}
 
     @app.post("/v1/leases", status_code=201, dependencies=[Depends(require_token)])
     def acquire_lease(payload: LeaseRequest) -> dict:

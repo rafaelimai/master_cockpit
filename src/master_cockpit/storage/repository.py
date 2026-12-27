@@ -64,3 +64,10 @@ def heartbeat_lease(connection, lease_id: str, ttl_seconds: int) -> dict | None:
     row = connection.execute("SELECT * FROM leases WHERE id = ?", (lease_id,)).fetchone()
     return dict(row) if row else None
 
+
+def cancel_job(connection, job_id: str) -> dict | None:
+    now = utc_now()
+    connection.execute("UPDATE jobs SET status = 'CANCEL_REQUESTED', updated_at = ? WHERE id = ? AND status IN ('QUEUED', 'WAITING_RESOURCES', 'STARTING', 'RUNNING')", (now, job_id))
+    connection.commit()
+    return get_job(connection, job_id)
+
