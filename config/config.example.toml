@@ -1,6 +1,7 @@
 database_path = "data/master_cockpit.db"
 api_host = "127.0.0.1"
 api_port = 8765
+llama_cpp_context_size = 32768
 
 [[services]]
 id = "llama-cpp"
