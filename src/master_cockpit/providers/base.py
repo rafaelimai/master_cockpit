@@ -1,3 +1,4 @@
+import os
 from typing import Protocol
 import requests
 
@@ -43,9 +44,9 @@ class LlamaCppProvider:
 
     name = "llama_cpp"
 
-    def __init__(self, endpoint: str, timeout: float = 30.0):
+    def __init__(self, endpoint: str, timeout: float | None = None):
         self.endpoint = endpoint.rstrip("/")
-        self.timeout = timeout
+        self.timeout = timeout if timeout is not None else float(os.getenv("COCKPIT_LLM_TIMEOUT", "600"))
 
     def capabilities(self) -> dict:
         return {"provider": self.name, "capabilities": ["chat_completion", "streaming"], "implemented": True}

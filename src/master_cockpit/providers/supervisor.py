@@ -8,8 +8,9 @@ from pathlib import Path
 class LlamaProcessSupervisor:
     """Owns the llama-server child process for the lifetime of the Cockpit."""
 
-    def __init__(self, binary: str):
+    def __init__(self, binary: str, context_size: int = 32768):
         self.binary = binary
+        self.context_size = context_size
         self._process: subprocess.Popen | None = None
         self._lock = threading.Lock()
         self._log_handle = None
@@ -27,7 +28,7 @@ class LlamaProcessSupervisor:
                 except subprocess.TimeoutExpired:
                     self._process.kill()
                     self._process.wait(timeout=5)
-            command = [self.binary, "--model", model_path, *runtime_args]
+            command = [self.binary, "--model", model_path, "--ctx-size", str(self.context_size), *runtime_args]
             Path("data").mkdir(parents=True, exist_ok=True)
             if self._log_handle:
                 self._log_handle.close()
