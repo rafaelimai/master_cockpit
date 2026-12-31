@@ -29,7 +29,7 @@ def test_llama_provider_forwards_chat_payload(mock_post):
 
     assert result["id"] == "chatcmpl-1"
     mock_post.assert_called_once_with(
-        "http://llama:8080/v1/chat/completions", json=payload, timeout=30.0
+        "http://llama:8080/v1/chat/completions", json=payload, timeout=600.0
     )
 
 

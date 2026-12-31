@@ -80,9 +80,9 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
                 update_operation(connection, operation_id, "running")
             if model.provider != "llama_cpp":
                 raise RuntimeError("provider não possui supervisor de ativação")
-            supervisor.activate(model.model_path, model.runtime_args)
+            supervisor.activate(model.model_path, model.runtime_args, model.context_window)
             provider = providers.get(model.provider)
-            deadline = time.monotonic() + 60
+            deadline = time.monotonic() + config.llama_cpp_activation_timeout
             identity = None
             while time.monotonic() < deadline:
                 if provider.readiness()["status"] == "ready":

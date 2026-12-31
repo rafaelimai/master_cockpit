@@ -15,7 +15,7 @@ class LlamaProcessSupervisor:
         self._lock = threading.Lock()
         self._log_handle = None
 
-    def activate(self, model_path: str | None, runtime_args: list[str]) -> None:
+    def activate(self, model_path: str | None, runtime_args: list[str], context_size: int | None = None) -> None:
         if not model_path:
             raise ValueError("model_path is required for llama.cpp activation")
         if not Path(model_path).is_file():
@@ -28,7 +28,20 @@ class LlamaProcessSupervisor:
                 except subprocess.TimeoutExpired:
                     self._process.kill()
                     self._process.wait(timeout=5)
-            command = [self.binary, "--model", model_path, "--ctx-size", str(self.context_size), *runtime_args]
+            effective_context = context_size or self.context_size
+            clean_args = []
+            skip_next = False
+            for arg in runtime_args:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if arg in ("--ctx-size", "-c"):
+                    skip_next = True
+                    continue
+                if arg.startswith("--ctx-size="):
+                    continue
+                clean_args.append(arg)
+            command = [self.binary, "--model", model_path, "--ctx-size", str(effective_context), *clean_args]
             Path("data").mkdir(parents=True, exist_ok=True)
             if self._log_handle:
                 self._log_handle.close()
