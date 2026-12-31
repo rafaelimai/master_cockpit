@@ -59,7 +59,7 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
     app = FastAPI(title="Master Cockpit API", version="0.1.0")
     endpoints = {service.id: service.endpoint for service in config.services if service.endpoint}
     providers = ProviderRegistry({"llama_cpp": endpoints.get("llama-cpp", "http://127.0.0.1:8080")})
-    supervisor = LlamaProcessSupervisor(config.llama_cpp_binary)
+    supervisor = LlamaProcessSupervisor(config.llama_cpp_binary, config.llama_cpp_context_size)
 
     def served_models() -> list[dict]:
         """Return the models currently exposed by the inference runtime."""

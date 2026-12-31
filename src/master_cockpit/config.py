@@ -34,6 +34,7 @@ class Settings(BaseModel):
     services: list[ServiceConfig] = Field(default_factory=list)
     models: list[ModelConfig] = Field(default_factory=list)
     llama_cpp_binary: str = "/usr/local/bin/llama-server"
+    llama_cpp_context_size: int = Field(default=32768, ge=512, le=131072)
 
 
 def default_settings() -> Settings:
