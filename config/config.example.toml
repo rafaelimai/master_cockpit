@@ -15,6 +15,9 @@ alias = "example"
 provider = "llama_cpp"
 context_window = 32768
 availability = "registered"
+model_path = "/models/example.gguf"
+runtime_service = "llama-cpp"
+runtime_args = []
 
 [models.capabilities]
 tools = true

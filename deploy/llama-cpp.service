@@ -1,0 +1,13 @@
+[Unit]
+Description=llama.cpp managed by Master Cockpit
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=LLAMA_SERVER_BIN=/usr/local/bin/llama-server
+ExecStart=/usr/bin/python3 /opt/master-cockpit/scripts/llama_cpp_launcher.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
