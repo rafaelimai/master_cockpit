@@ -22,6 +22,9 @@ class ModelConfig(BaseModel):
     context_window: int = 32768
     capabilities: dict[str, bool] = Field(default_factory=dict)
     availability: str = "registered"
+    model_path: str | None = None
+    runtime_service: str = "llama-cpp"
+    runtime_args: list[str] = Field(default_factory=list)
 
 
 class Settings(BaseModel):
@@ -30,6 +33,7 @@ class Settings(BaseModel):
     api_port: int = Field(default=8765, ge=1, le=65535)
     services: list[ServiceConfig] = Field(default_factory=list)
     models: list[ModelConfig] = Field(default_factory=list)
+    llama_cpp_binary: str = "/usr/local/bin/llama-server"
 
 
 def default_settings() -> Settings:

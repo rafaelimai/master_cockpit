@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 from uuid import uuid4
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -6,12 +8,13 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-from master_cockpit.config import Settings, default_settings
+from master_cockpit.config import Settings, load_settings
 from master_cockpit.storage.database import connect, migrate
 from master_cockpit.storage.repository import create_job, create_lease, get_job, heartbeat_lease
 from master_cockpit.storage.repository import cancel_job
-from master_cockpit.storage.repository import create_operation, get_operation
+from master_cockpit.storage.repository import create_operation, get_operation, update_operation
 from master_cockpit.providers import ProviderRegistry
+from master_cockpit.providers.supervisor import LlamaProcessSupervisor
 from master_cockpit.services.health import check_endpoint
 from master_cockpit.telemetry.hardware import hardware_snapshot
 
@@ -40,13 +43,60 @@ class ModelActivation(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=200)
 
 
+class ChatCompletion(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+    messages: list[dict] = Field(min_length=1)
+    stream: bool = False
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, ge=1)
+
+
 def create_app(settings: Settings | None = None, token: str | None = None) -> FastAPI:
-    config = settings or default_settings()
+    config = settings or load_settings()
     expected_token = token if token is not None else os.getenv("COCKPIT_API_TOKEN")
     if config.database_path:
         migrate(config.database_path)
     app = FastAPI(title="Master Cockpit API", version="0.1.0")
-    providers = ProviderRegistry()
+    endpoints = {service.id: service.endpoint for service in config.services if service.endpoint}
+    providers = ProviderRegistry({"llama_cpp": endpoints.get("llama-cpp", "http://127.0.0.1:8080")})
+    supervisor = LlamaProcessSupervisor(config.llama_cpp_binary)
+
+    def served_models() -> list[dict]:
+        """Return the models currently exposed by the inference runtime."""
+        provider = providers.get("llama_cpp")
+        if provider is None:
+            return []
+        try:
+            return provider.models()
+        except RuntimeError:
+            return []
+
+    def served_model(model_id: str) -> dict | None:
+        return next((item for item in served_models() if item.get("id") == model_id), None)
+
+    def run_activation(operation_id: str, model) -> None:
+        try:
+            with connect(config.database_path) as connection:
+                update_operation(connection, operation_id, "running")
+            if model.provider != "llama_cpp":
+                raise RuntimeError("provider não possui supervisor de ativação")
+            supervisor.activate(model.model_path, model.runtime_args)
+            provider = providers.get(model.provider)
+            deadline = time.monotonic() + 60
+            identity = None
+            while time.monotonic() < deadline:
+                if provider.readiness()["status"] == "ready":
+                    identity = served_model(model.id)
+                    if identity is not None:
+                        break
+                time.sleep(1)
+            if identity is None:
+                raise RuntimeError("llama.cpp não confirmou o modelo solicitado")
+            with connect(config.database_path) as connection:
+                update_operation(connection, operation_id, "succeeded")
+        except Exception as exc:
+            with connect(config.database_path) as connection:
+                update_operation(connection, operation_id, "failed", error=str(exc))
 
     def error_payload(request: Request, code: str, message: str,
                      *, retryable: bool = False, details=None) -> dict:
@@ -113,11 +163,19 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
 
     @app.get("/v1/model-registry", dependencies=[Depends(require_token)])
     def model_registry(request: Request) -> dict:
-        return {"data": [{**model.model_dump(), "activation_state": "inactive", "effective": False} for model in config.models], "request_id": request.state.request_id}
+        active_identities = {item.get("id"): item for item in served_models() if item.get("id")}
+        data = []
+        for model in config.models:
+            effective = model.provider == "llama_cpp" and model.id in active_identities
+            data.append({**model.model_dump(), "activation_state": "active" if effective else "inactive",
+                         "effective": effective, "served_identity": active_identities.get(model.id)})
+        return {"data": data, "request_id": request.state.request_id}
 
     @app.get("/v1/models", dependencies=[Depends(require_token)])
     def openai_models(request: Request) -> dict:
-        return {"object": "list", "data": [{"id": model.id, "object": "model", "owned_by": "master-cockpit", "created": 0} for model in config.models], "request_id": request.state.request_id}
+        identities = served_models()
+        return {"object": "list", "data": [{**identity, "object": identity.get("object", "model")}
+                                              for identity in identities], "request_id": request.state.request_id}
 
     @app.post("/v1/model-activations", status_code=202, dependencies=[Depends(require_token)])
     def activate_model(payload: ModelActivation, request: Request) -> dict:
@@ -132,6 +190,8 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
                 operation = dict(existing)
             else:
                 operation = create_operation(connection, f"op_{uuid4().hex}", payload.model_id, payload.revision, payload.idempotency_key, request.state.request_id)
+        if operation["status"] == "queued":
+            threading.Thread(target=run_activation, args=(operation["id"], model), daemon=True).start()
         return {"operation_id": operation["id"], "status": "accepted", "model_id": payload.model_id, "requested_revision": payload.revision, "request_id": request.state.request_id}
 
     @app.get("/v1/operations/{operation_id}", dependencies=[Depends(require_token)])
@@ -156,6 +216,29 @@ def create_app(settings: Settings | None = None, token: str | None = None) -> Fa
     @app.get("/v1/inference/providers", dependencies=[Depends(require_token)])
     def provider_capabilities() -> list[dict]:
         return providers.capabilities()
+
+    @app.post("/v1/chat/completions", dependencies=[Depends(require_token)])
+    def chat_completion(payload: ChatCompletion, request: Request) -> dict:
+        model = next((item for item in config.models if item.id == payload.model), None)
+        if model is None:
+            raise HTTPException(status_code=404, detail={"code": "MODEL_NOT_FOUND", "message": "Modelo não encontrado"})
+        if model.provider != "llama_cpp":
+            raise HTTPException(status_code=409, detail={"code": "PROVIDER_UNSUPPORTED", "message": "Provider não suporta chat completion"})
+        if model.availability not in ("active", "available"):
+            raise HTTPException(status_code=409, detail={"code": "MODEL_NOT_READY", "message": "Modelo não está pronto para inferência"})
+        if model.provider == "llama_cpp" and served_model(model.id) is None:
+            raise HTTPException(status_code=409, detail={"code": "MODEL_NOT_SERVING", "message": "llama.cpp está servindo outro modelo"})
+        provider = providers.get(model.provider)
+        readiness = provider.readiness()
+        if readiness["status"] != "ready":
+            raise HTTPException(status_code=503, detail={"code": "PROVIDER_NOT_READY", "message": "llama.cpp não está pronto", "details": readiness})
+        body = payload.model_dump(exclude_none=True)
+        try:
+            result = provider.chat(body)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail={"code": "INFERENCE_FAILED", "message": str(exc), "details": {"provider": model.provider}}) from exc
+        result["request_id"] = request.state.request_id
+        return result
 
     @app.post("/v1/inference/jobs", status_code=202, dependencies=[Depends(require_token)])
     def submit_inference(payload: JobSubmission) -> dict:

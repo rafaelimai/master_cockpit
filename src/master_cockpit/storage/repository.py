@@ -89,3 +89,15 @@ def get_operation(connection, operation_id: str) -> dict | None:
     row = connection.execute("SELECT * FROM operations WHERE id = ?", (operation_id,)).fetchone()
     return dict(row) if row else None
 
+
+def update_operation(connection, operation_id: str, status: str, *, error: str | None = None) -> dict | None:
+    now = utc_now()
+    if status == "running":
+        connection.execute("UPDATE operations SET status = ?, started_at = ? WHERE id = ?", (status, now, operation_id))
+    elif status in ("succeeded", "failed"):
+        connection.execute("UPDATE operations SET status = ?, error = ?, finished_at = ? WHERE id = ?", (status, error, now, operation_id))
+    else:
+        connection.execute("UPDATE operations SET status = ?, error = ? WHERE id = ?", (status, error, operation_id))
+    connection.commit()
+    return get_operation(connection, operation_id)
+
